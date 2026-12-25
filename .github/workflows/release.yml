@@ -1,0 +1,80 @@
+name: Build signed release
+on:
+  push:
+    branches: [main]
+    paths: [release-request.json]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: prestastock-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read and validate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -er '.versionName' release-request.json)
+          CODE=$(jq -er '.versionCode' release-request.json)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$CODE" =~ ^[0-9]+$ ]]
+          grep -Eq "versionName = \"$VERSION\"" app/build.gradle.kts
+          grep -Eq "versionCode = $CODE$" app/build.gradle.kts
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "enabled=$(jq -r '.enabled // false' release-request.json)" >> "$GITHUB_OUTPUT"
+          jq -r '.notes' release-request.json > "$RUNNER_TEMP/release-notes.md"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build debug and run tests
+        run: gradle --no-daemon testDebugUnitTest assembleDebug
+      - name: Restore signing key
+        if: github.event_name == 'workflow_dispatch' || steps.version.outputs.enabled == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.PRESTASTOCK_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/prestastock-release.p12"
+      - name: Build signed APK
+        if: github.event_name == 'workflow_dispatch' || steps.version.outputs.enabled == 'true'
+        env:
+          PRESTASTOCK_KEYSTORE_FILE: ${{ runner.temp }}/prestastock-release.p12
+          PRESTASTOCK_KEYSTORE_PASSWORD: ${{ secrets.PRESTASTOCK_KEYSTORE_PASSWORD }}
+          PRESTASTOCK_KEY_ALIAS: ${{ secrets.PRESTASTOCK_KEY_ALIAS }}
+          PRESTASTOCK_KEY_PASSWORD: ${{ secrets.PRESTASTOCK_KEY_PASSWORD }}
+        run: gradle --no-daemon assembleRelease
+      - name: Verify signature and prepare APK
+        if: github.event_name == 'workflow_dispatch' || steps.version.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          set -euo pipefail
+          APK="PrestaStockMobile-$VERSION.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+      - name: Publish GitHub release
+        if: github.event_name == 'workflow_dispatch' || steps.version.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" "PrestaStockMobile-$VERSION.apk" --target "$GITHUB_SHA" --title "PrestaStockMobile $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+      - name: Clean signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/prestastock-release.p12"
