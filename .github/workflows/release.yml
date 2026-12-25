@@ -49,14 +49,14 @@ jobs:
           set -euo pipefail
           test -n "$KEYSTORE_BASE64"
           umask 077
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/prestastock-release.p12"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/prestastock-release.keystore"
       - name: Build signed APK
         if: github.event_name == 'workflow_dispatch' || steps.version.outputs.enabled == 'true'
         env:
-          PRESTASTOCK_KEYSTORE_FILE: ${{ runner.temp }}/prestastock-release.p12
-          PRESTASTOCK_KEYSTORE_PASSWORD: ${{ secrets.PRESTASTOCK_KEYSTORE_PASSWORD }}
-          PRESTASTOCK_KEY_ALIAS: ${{ secrets.PRESTASTOCK_KEY_ALIAS }}
-          PRESTASTOCK_KEY_PASSWORD: ${{ secrets.PRESTASTOCK_KEY_PASSWORD }}
+          PRESTASTOCK_KEYSTORE_FILE: ${{ runner.temp }}/prestastock-release.keystore
+          PRESTASTOCK_KEYSTORE_PASSWORD: ${{ secrets.PRESTASTOCK_KEYSTORE_PASSWORD || 'android' }}
+          PRESTASTOCK_KEY_ALIAS: ${{ secrets.PRESTASTOCK_KEY_ALIAS || 'androiddebugkey' }}
+          PRESTASTOCK_KEY_PASSWORD: ${{ secrets.PRESTASTOCK_KEY_PASSWORD || 'android' }}
         run: gradle --no-daemon assembleRelease
       - name: Verify signature and prepare APK
         if: github.event_name == 'workflow_dispatch' || steps.version.outputs.enabled == 'true'
@@ -77,4 +77,4 @@ jobs:
           gh release create "v$VERSION" "PrestaStockMobile-$VERSION.apk" --target "$GITHUB_SHA" --title "PrestaStockMobile $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
       - name: Clean signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/prestastock-release.p12"
+        run: rm -f "$RUNNER_TEMP/prestastock-release.keystore"
